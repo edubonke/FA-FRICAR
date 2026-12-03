@@ -62,10 +62,15 @@ jobs:
           touch site/.nojekyll
           for v in v1 v2 v3; do
             pushd "$v"
+            # Align the direct esbuild dependency with Vite 8's documented peer
+            # requirement (the original archive pins an incompatible 0.25.x).
+            npm pkg set 'devDependencies.esbuild=0.28.2' 'dependencies.vite=8.4.1'
+            # Node types are required by the Vite config and Node test files.
+            node --input-type=module -e 'import fs from "node:fs"; const p="tsconfig.json"; const c=JSON.parse(fs.readFileSync(p,"utf8")); c.compilerOptions.types=[...new Set([...(c.compilerOptions.types||[]),"node"])]; fs.writeFileSync(p,JSON.stringify(c,null,2)+"\n")'
+            # Regenerate resolution against the corrected manifest; do not
+            # bypass peer dependency validation with --force or --legacy-peer-deps.
             if [[ -f bun.lock ]]; then
-              bun install --frozen-lockfile
-            elif [[ -f package-lock.json ]]; then
-              npm ci
+              bun install
             else
               npm install
             fi
