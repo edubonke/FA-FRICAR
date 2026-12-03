@@ -1,0 +1,95 @@
+name: Test and optionally publish concept demos
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish PUBLIC Pages only after brand permission and approval'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: fa-fricar-pages
+  cancel-in-progress: false
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install, test, type-check and build all concepts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          cp site-root/index.html site-root/robots.txt site/
+          touch site/.nojekyll
+          for v in v1 v2 v3; do
+            pushd "$v"
+            if [[ -f bun.lock ]]; then
+              bun install --frozen-lockfile
+            elif [[ -f package-lock.json ]]; then
+              npm ci
+            else
+              npm install
+            fi
+            npm run test
+            npm run lint
+            VITE_BASE_PATH='./' npm run build
+            test -f dist/index.html
+            popd
+            mkdir -p "site/$v"
+            cp -a "$v/dist/." "site/$v/"
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Browser smoke tests (132 route and viewport combinations)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python -m http.server 8765 --bind 127.0.0.1 --directory site &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..20}; do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi
+            sleep 1
+          done
+          python browser_qa.py
+      - name: Retain browser QA results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-qa-results
+          path: browser-qa-results.json
+          if-no-files-found: ignore
+      - name: Package tested static output
+        if: inputs.publish
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: build-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy tested demo site
+        id: deployment
+        uses: actions/deploy-pages@v4
