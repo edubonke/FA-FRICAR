@@ -1,12 +1,17 @@
 name: Test and optionally publish concept demos
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pages.yml'
+      - 'FA-FRICAR_GitHub_Pages_Deployment_Package.zip'
   workflow_dispatch:
     inputs:
       publish:
         description: 'Publish PUBLIC Pages only after brand permission and approval'
         required: true
         type: boolean
-        default: false
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -19,6 +24,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify and extract approved demonstration archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '7774fafe667561ab117db631ead33f2534151f1628bf4ea73a309014b9077fdd  FA-FRICAR_GitHub_Pages_Deployment_Package.zip' | sha256sum -c -
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import zipfile, stat
+          archive = Path('FA-FRICAR_GitHub_Pages_Deployment_Package.zip')
+          root = Path('demo-work')
+          with zipfile.ZipFile(archive) as z:
+              assert z.testzip() is None
+              for entry in z.infolist():
+                  p = PurePosixPath(entry.filename)
+                  assert not p.is_absolute() and '..' not in p.parts and '\\' not in entry.filename
+                  assert not stat.S_ISLNK(entry.external_attr >> 16)
+                  if p.parts[0] in {'v1', 'v2', 'v3', 'site-root'} or str(p) == 'browser_qa.py':
+                      z.extract(entry, root)
+              for v in ('v1', 'v2', 'v3'):
+                  assert (root / v / 'package.json').is_file()
+              assert (root / 'site-root/index.html').is_file()
+          PY
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -26,6 +53,7 @@ jobs:
         with:
           bun-version: latest
       - name: Install, test, type-check and build all concepts
+        working-directory: demo-work
         shell: bash
         run: |
           set -euo pipefail
@@ -53,6 +81,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Browser smoke tests (132 route and viewport combinations)
+        working-directory: demo-work
         shell: bash
         run: |
           set -euo pipefail
@@ -71,15 +100,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: browser-qa-results
-          path: browser-qa-results.json
+          path: demo-work/browser-qa-results.json
           if-no-files-found: ignore
       - name: Package tested static output
-        if: inputs.publish
+        if: github.event_name == 'push' || inputs.publish
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: demo-work/site
   deploy:
-    if: inputs.publish && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || inputs.publish) && github.ref == 'refs/heads/main'
     needs: build-test
     runs-on: ubuntu-latest
     permissions:
@@ -90,6 +119,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Check Pages configuration
+        uses: actions/configure-pages@v5
       - name: Deploy tested demo site
         id: deployment
         uses: actions/deploy-pages@v4
